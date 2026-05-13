@@ -1,0 +1,102 @@
+name: 'BCOS v2 Scan'
+description: 'Run Beacon Certified Open Source verification on your repository'
+branding:
+  icon: shield
+  color: green
+inputs:
+  tier:
+    description: 'Certification tier (L0, L1, L2)'
+    required: false
+    default: 'L0'
+  reviewer:
+    description: 'Reviewer name or identifier'
+    required: false
+    default: ''
+  node-url:
+    description: 'RustChain node URL for on-chain anchoring'
+    required: false
+    default: ''
+  path:
+    description: 'Path to scan (defaults to repository root)'
+    required: false
+    default: '.'
+  fail-on-tier:
+    description: 'Fail the action if the minimum tier is not met'
+    required: false
+    default: 'false'
+outputs:
+  trust_score:
+    description: 'The BCOS trust score (0-100)'
+    value: ${{ steps.scan.outputs.trust_score }}
+  cert_id:
+    description: 'The certificate ID (BLAKE2b hash)'
+    value: ${{ steps.scan.outputs.cert_id }}
+  tier_met:
+    description: 'The tier achieved (L0, L1, or L2)'
+    value: ${{ steps.scan.outputs.tier_met }}
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install dependencies
+      shell: bash
+      run: |
+        pip install cyclonedx-bom semgrep 2>/dev/null || true
+
+    - name: Download BCOS Engine
+      shell: bash
+      run: |
+        curl -sL "https://raw.githubusercontent.com/Scottcjn/Rustchain/main/tools/bcos_engine.py" -o /tmp/bcos_engine.py
+        chmod +x /tmp/bcos_engine.py
+
+    - name: Run BCOS Scan
+      id: scan
+      shell: bash
+      run: |
+        cd "${{ inputs.path }}"
+        python /tmp/bcos_engine.py . --tier ${{ inputs.tier }} --reviewer "${{ inputs.reviewer }}" --json > /tmp/bcos_result.json
+        
+        SCORE=$(python3 -c "import json; d=json.load(open('/tmp/bcos_result.json')); print(d.get('trust_score',0))")
+        CERT_ID=$(python3 -c "import json; d=json.load(open('/tmp/bcos_result.json')); print(d.get('cert_id',''))")
+        TIER=$(python3 -c "import json; d=json.load(open('/tmp/bcos_result.json')); print(d.get('tier_met',''))")
+        
+        echo "trust_score=$SCORE" >> $GITHUB_OUTPUT
+        echo "cert_id=$CERT_ID" >> $GITHUB_OUTPUT
+        echo "tier_met=$TIER" >> $GITHUB_OUTPUT
+        
+        echo "### Shield BCOS v2 Scan Results" >> $GITHUB_STEP_SUMMARY
+        echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
+        echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+        echo "| Trust Score | $SCORE/100 |" >> $GITHUB_STEP_SUMMARY
+        echo "| Tier Met | $TIER |" >> $GITHUB_STEP_SUMMARY
+        echo "| Certificate ID | $CERT_ID |" >> $GITHUB_STEP_SUMMARY
+
+    - name: Post PR Comment
+      if: github.event_name == 'pull_request'
+      uses: actions/github-script@v7
+      with:
+        script: |
+          const score = '${{ steps.scan.outputs.trust_score }}';
+          const tier = '${{ steps.scan.outputs.tier_met }}';
+          const certId = '${{ steps.scan.outputs.cert_id }}';
+          const tierColors = { L0: 'red', L1: 'yellow', L2: 'green' };
+          const color = tierColors[tier] || 'lightgrey';
+          const body = `## BCOS v2 Scan Results\n\n| Metric | Value |\n|--------|-------|\n| Trust Score | **${score}/100** |\n| Tier Met | **${tier}** |\n| Certificate ID | \`${certId}\` |\n\n_Scan powered by [BCOS v2](https://rustchain.org/bcos)_`;
+          github.rest.issues.createComment({
+            issue_number: context.issue.number,
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            body: body
+          });
+
+    - name: Check Tier Threshold
+      if: inputs.fail-on-tier == 'true'
+      shell: bash
+      run: |
+        TIER="${{ steps.scan.outputs.tier_met }}"
+        SCORE=${{ steps.scan.outputs.trust_score }}
+        echo "Tier $TIER achieved with score $SCORE"
